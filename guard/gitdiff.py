@@ -19,12 +19,33 @@ class GitError(Exception):
 
 def _git(args: list[str], cwd: str = ".") -> str:
     try:
-        p = subprocess.run(["git", *args], capture_output=True, text=True, timeout=60, cwd=cwd)
+        p = subprocess.run(["git", *args], capture_output=True, timeout=60, cwd=cwd)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise GitError(f"git failed: {e}") from e
     if p.returncode != 0:
-        raise GitError(p.stderr.strip() or "git returned an error")
-    return p.stdout
+        raise GitError(p.stderr.decode("utf-8", "replace").strip() or "git returned an error")
+    return p.stdout.decode("utf-8", "replace")  # history can hold files that are not UTF-8; never crash on them
+
+
+def git_capped(args: list[str], cwd: str = ".", max_bytes: int = 15_000_000, seconds: int = 60) -> str:
+    """Output of a git command, read as a stream and cut off at max_bytes (a huge history must not exhaust memory)."""
+    import time
+    try:
+        proc = subprocess.Popen(["git", *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=cwd)
+    except OSError as e:
+        raise GitError(f"git failed: {e}") from e
+    chunks, size, deadline = [], 0, time.monotonic() + seconds
+    try:
+        while size < max_bytes and time.monotonic() < deadline:
+            data = proc.stdout.read(65536)
+            if not data:
+                break
+            chunks.append(data)
+            size += len(data)
+    finally:
+        proc.kill()
+        proc.wait()
+    return b"".join(chunks)[:max_bytes].decode("utf-8", "replace")
 
 
 def in_repo(cwd: str = ".") -> bool:
