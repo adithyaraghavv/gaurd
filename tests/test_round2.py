@@ -474,6 +474,12 @@ additional_redirect_urls = ["https://app.acme.dev"]
 enable_confirmations = true
 secure_password_change = true
 double_confirm_changes = true
+[auth.captcha]
+enabled = true
+provider = "turnstile"
+[auth.sessions]
+timebox = "24h"
+inactivity_timeout = "8h"
 """
 
     def test_toml_parser(self):
@@ -482,7 +488,7 @@ double_confirm_changes = true
 
     def test_weak_settings_are_all_found(self):
         f = supabase_audit.config_findings("supabase/config.toml", self.WEAK)
-        self.assertEqual(len(f), 9)
+        self.assertEqual(len(f), 11)  # nine weak settings, plus no captcha and no session limits
         self.assertIn("Minimum password length is 6", titles(f))
         self.assertIn("Email confirmation is off", titles(f))
         self.assertIn("Anonymous sign-ins are on", titles(f))

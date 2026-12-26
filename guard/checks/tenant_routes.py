@@ -95,6 +95,24 @@ def evaluate_write(op: openapi.Op, url: str, b_status: int) -> list[Finding]:
     return []
 
 
+def load_spec(cfg, http, headers: dict) -> dict:
+    """The OpenAPI schema from `openapi_file` or `openapi_path`, or Skipped with the reason."""
+    base = cfg.base_url.rstrip("/")
+    try:
+        if cfg.openapi_file:
+            path = Path(cfg.openapi_file)
+            text = (path if path.is_absolute() else Path(cfg.source_dir) / path).read_text()
+        else:
+            status, _, text = http.request("GET", base + cfg.openapi_path, headers)
+            if status not in OK:
+                raise Skipped(f"could not read the OpenAPI schema at {cfg.openapi_path} (status {status}); set openapi_path or openapi_file")
+        return openapi.parse(text)
+    except Skipped:
+        raise
+    except (OSError, ValueError):
+        raise Skipped("the OpenAPI schema could not be read (openapi_path / openapi_file)") from None
+
+
 def run(cfg, http) -> list[Finding]:
     missing = [n for n, v in (("tenant_a_token", cfg.tenant_a_token), ("tenant_b_token", cfg.tenant_b_token),
                               ("tenant_a_resources", cfg.tenant_a_resources)) if not v]

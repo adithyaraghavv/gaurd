@@ -40,12 +40,12 @@ def _non_json_response(op: dict) -> bool:
     return False
 
 
-def operations(spec: dict) -> list[Op]:
-    """Every operation whose path has at least one {parameter}."""
+def operations(spec: dict, with_params_only: bool = True) -> list[Op]:
+    """Every operation whose path has at least one {parameter} (or every operation, with with_params_only=False)."""
     ops: list[Op] = []
     for template, item in spec["paths"].items():
         params = PARAM.findall(template)
-        if not params or not isinstance(item, dict):
+        if (with_params_only and not params) or not isinstance(item, dict):
             continue
         for m in METHODS:
             op = item.get(m)

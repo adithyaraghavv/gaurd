@@ -75,6 +75,30 @@ class Config:
     tenant_write_checks: bool = False
     # Request bodies for write routes, by "METHOD /path/template": {"PATCH /clients/{client_id}": {"name": "x"}}.
     tenant_write_bodies: dict = field(default_factory=dict)
+    # --- round 3 ---
+    # Request fields a client must never choose (default list is built in: coach_id, tenant_id, role, is_admin ...).
+    forbidden_client_fields: list[str] = field(default_factory=list)
+    # route_sweep: calls every route as every role in `tokens` (and anonymous). "METHOD /template" -> roles allowed.
+    route_roles: dict = field(default_factory=dict)
+    route_default_roles: list[str] = field(default_factory=lambda: ["owner"])  # roles allowed on a route not listed above
+    public_routes: list[str] = field(default_factory=list)  # "GET /health": reachable by anyone, so never a finding
+    route_sweep_writes: bool = False  # also try PUT/PATCH/POST/DELETE (empty body). Writes data if a guard is missing
+    route_sweep_max: int = 200
+    # duplicate_submit: [{"path", "method", "body", "token", "id_field"}] fired N identical requests at the same instant
+    duplicate_submit_targets: list[dict] = field(default_factory=list)
+    duplicate_submit_count: int = 5
+    # performance: list routes to time (strings or {"path", "token"}), and the limits that make a finding
+    list_routes: list = field(default_factory=list)
+    list_slow_ms: int = 2000
+    p95_ms_limit: int = 1000
+    latency_samples: int = 10
+    webhook_paths: list[str] = field(default_factory=list)  # POSTed unsigned: must be refused
+    bundle_scan_max: int = 12  # JavaScript files fetched from the home page and searched for leaked keys
+    # Architecture rules: [{"path": "apps/api/app/ai", "forbid": ["app.whatsapp"], "reason": "AI must never send messages"}]
+    import_rules: list[dict] = field(default_factory=list)
+    min_password_length: int = 8  # supabase/config.toml minimum_password_length below this is reported
+    github_repo: str = ""  # owner/name; default: read from the git remote
+    github_branch: str = ""  # default: the repository's default branch
     # Role-based access rules, for apps with roles instead of two tenants. Each:
     # {"name": "client cannot list staff", "path": "/api/staff", "method": "GET",
     #  "caller": "anonymous" | <token name>, "expect": "denied" | "empty" | "allowed"}
@@ -161,6 +185,17 @@ class Config:
             if not (isinstance(key, str) and key.split(" ", 1)[0].upper() in ("PUT", "PATCH", "POST", "DELETE")
                     and " /" in key):
                 raise ValueError(f"tenant_write_bodies key {key!r} must look like 'PATCH /clients/{{client_id}}'")
+        for n, rule in enumerate(self.import_rules, 1):
+            if not isinstance(rule, dict) or not rule.get("path") or not rule.get("forbid"):
+                raise ValueError(f"import_rules[{n}] needs 'path' and a non-empty 'forbid' list")
+        for n, t in enumerate(self.duplicate_submit_targets, 1):
+            if not isinstance(t, dict) or not t.get("path"):
+                raise ValueError(f"duplicate_submit_targets[{n}] needs a 'path'")
+        for key, roles in self.route_roles.items():
+            if not (isinstance(roles, list) and " /" in key):
+                raise ValueError(f"route_roles key {key!r} must look like 'GET /clients' with a list of roles")
+        if self.duplicate_submit_count < 2 or self.duplicate_submit_count > 20:
+            raise ValueError("duplicate_submit_count must be between 2 and 20")
         for n, t in enumerate(self.injection_targets, 1):
             if not isinstance(t, dict) or "{payload}" not in json.dumps(t):
                 raise ValueError(f"injection_targets[{n}] must contain the text {{payload}} in its path or body")

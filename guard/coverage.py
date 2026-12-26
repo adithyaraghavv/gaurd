@@ -100,7 +100,13 @@ def result_line(coverage: list[Coverage], scanner_names: set[str], total: int, b
     return f"COMPLETE: every applicable check ran; {cov}. {findings}{extra}."
 
 
+DEPENDENCY_SCANNERS = {"trivy", "pip-audit", "npm"}  # any one of these (that ran) satisfies the dependency scan
+
+
 def required_missing(coverage: list[Coverage]) -> list[Coverage]:
     """Required scanners that did not run: the outside scanners (code, secret, dependency scan) that were
     wanted but are missing or failed. Checks switched off on purpose (--no-live, --only) do not count."""
-    return [c for c in coverage if c.status == SKIPPED and c.name.split(" ")[0] in TOOLS]
+    ran = {c.name.split(" ")[0] for c in coverage if c.status == RAN}
+    dependency_covered = bool(ran & DEPENDENCY_SCANNERS)  # trivy, or pip-audit / npm audit, scanned the dependencies
+    return [c for c in coverage if c.status == SKIPPED and c.name.split(" ")[0] in TOOLS
+            and not (c.name.split(" ")[0] == "trivy" and dependency_covered)]

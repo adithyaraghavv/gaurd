@@ -58,7 +58,32 @@ def parse_trivy(raw: str) -> list[Finding]:
     return out
 
 
+def parse_pip_audit(raw: str) -> list[Finding]:
+    out = []
+    data = json.loads(raw or "{}")
+    for dep in (data.get("dependencies", []) if isinstance(data, dict) else data):
+        for v in dep.get("vulns", []) or []:
+            fixes = ", ".join(v.get("fix_versions", []) or [])
+            out.append(Finding("pip-audit", "high", f"{v.get('id')} in {dep.get('name')} {dep.get('version', '')}".strip(), (v.get("description") or "")[:300],
+                               dep.get("name", ""), fix=f"Upgrade to {fixes}" if fixes else "No fixed version yet: check the advisory.", tags=["dependencies"]))
+    return out
+
+
+def parse_npm_audit(raw: str) -> list[Finding]:
+    out = []
+    sev_map = {"critical": "critical", "high": "high", "moderate": "medium", "low": "low", "info": "low"}
+    for name, v in (json.loads(raw or "{}").get("vulnerabilities", {}) or {}).items():
+        via = [x for x in v.get("via", []) if isinstance(x, dict)]
+        title = via[0].get("title", "vulnerable dependency") if via else "vulnerable dependency"
+        fix = v.get("fixAvailable")
+        out.append(Finding("npm-audit", sev_map.get(v.get("severity"), "low"), f"{name}: {title}", f"Affected range: {v.get('range', '')}", name,
+                           fix="Run npm audit fix (review the changes)." if fix else "No automatic fix: update or replace the package.", tags=["dependencies"]))
+    return out
+
+
 INSTALL_HINT = {
+    "pip-audit": "pip install pip-audit   (https://pypi.org/project/pip-audit/)",
+    "npm": "comes with Node.js (https://nodejs.org)",
     "semgrep": "pip install semgrep   (https://semgrep.dev/docs/getting-started/)",
     "gitleaks": "https://github.com/gitleaks/gitleaks#installing",
     "trivy": "https://trivy.dev/latest/getting-started/installation/",
@@ -81,8 +106,16 @@ def scan_tools(source_dir: str) -> tuple[list[Finding], list[Coverage]]:
                       "--report-format", "json", "--report-path", "/dev/stdout"], (0, 1), parse_gitleaks),
         ("trivy", ["trivy", "fs", "--format", "json", "--quiet", source_dir], (0,), parse_trivy),
     ]
+    root = Path(source_dir)
+    py_deps = [p for p in ("requirements.txt", "apps/api/requirements.txt") if (root / p).exists()]
+    js_locks = [d for d in [root, *[p.parent for p in root.glob("*/package-lock.json")], *[p.parent for p in root.glob("apps/*/package-lock.json")]] if (d / "package-lock.json").exists()]
+    plans = list(plans)
+    if py_deps:
+        plans.append(("pip-audit", ["pip-audit", "-r", str(root / py_deps[0]), "-f", "json", "--progress-spinner", "off"], (0, 1), parse_pip_audit))
+    for d in js_locks[:3]:
+        plans.append(("npm", ["npm", "audit", "--json", "--prefix", str(d)], (0, 1), parse_npm_audit))
     for tool, cmd, ok_codes, parse in plans:
-        what = TOOLS[tool]
+        what = TOOLS.get(tool, {'pip-audit': 'Python dependency scan', 'npm': 'JavaScript dependency scan'}.get(tool, tool))
         if tool == "semgrep" and filesmod.CHANGED is not None and not targets:
             cov.append(Coverage(f"{tool} ({what})", NA, "--diff-since: no changed files to scan"))
             continue

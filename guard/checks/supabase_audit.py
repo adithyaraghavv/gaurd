@@ -73,7 +73,7 @@ def parse_toml(text: str) -> dict[str, dict]:
     return sections
 
 
-def config_findings(path: str, text: str) -> list[Finding]:
+def config_findings(path: str, text: str, min_password_length: int = 8) -> list[Finding]:
     t = parse_toml(text)
     auth, email = t.get("auth", {}), t.get("auth.email", {})
     out: list[Finding] = []
@@ -82,9 +82,16 @@ def config_findings(path: str, text: str) -> list[Finding]:
         out.append(Finding("supabase_audit", sev, title, f"{detail} {NOTE}", path, fix=fix, tags=["supabase-config"]))
 
     n = auth.get("minimum_password_length")
-    if isinstance(n, int) and n < 8:
+    if isinstance(n, int) and n < min_password_length:
         add("medium", f"Minimum password length is {n}", "Short passwords are easy to guess.",
-            "Set minimum_password_length to at least 8 (12 is better).")
+            f"Set minimum_password_length to at least {min_password_length} (12 is better).")
+    if "auth.captcha" not in t or t["auth.captcha"].get("enabled") is not True:
+        add("low", "Bot protection (captcha) is off for sign-up and sign-in", "Bots can create accounts and test stolen passwords at scale.",
+            "Enable [auth.captcha] with Turnstile or hCaptcha.")
+    sess = t.get("auth.sessions", {})
+    if "timebox" not in sess and "inactivity_timeout" not in sess:
+        add("low", "Sessions never expire on their own", "No timebox or inactivity_timeout is set, so a stolen or forgotten session stays signed in indefinitely.",
+            "Set [auth.sessions] timebox and inactivity_timeout (Pro plan on hosted projects).")
     if "password_requirements" in auth and auth["password_requirements"] == "":
         add("low", "No password complexity requirements", "password_requirements is empty.",
             "Require letters and digits (or more) in password_requirements.")
@@ -252,6 +259,16 @@ def live_findings(host: str, fetch) -> list[Finding]:
     for f in db_access.grant_gaps(grants, pols, enabled):
         f.title += " (live database)"
         out.append(f)
+    risky: dict[str, set] = {}
+    for _, table, who, privs in grants:
+        if who in ("anon", "public"):
+            odd = privs & {"truncate", "references", "trigger"}
+            if odd:
+                risky.setdefault(table, set()).update(odd)
+    for table, odd in sorted(risky.items()):
+        out.append(Finding("supabase_audit", "medium", f"Anonymous callers hold {', '.join(sorted(p.upper() for p in odd))} on '{table}' (live database)",
+                           "Row-level security does not cover TRUNCATE, REFERENCES or TRIGGER: they bypass the policies.", where,
+                           fix=f"REVOKE ALL ON {table} FROM anon, PUBLIC; then grant only what the app needs. " + db_access.ACCEPT, tags=["owasp-a01"]))
     for r in fetch("functions"):
         name, definer = r["proname"], _truthy(r["prosecdef"])
         if r["returns"] == "trigger":
@@ -299,7 +316,7 @@ def run(cfg, http, psql=psql_rows) -> list[Finding]:
     notes: list[Finding] = []
     toml = [p for p in walk(cfg.source_dir, (".toml",)) if p.name == "config.toml" and "supabase" in {x.lower() for x in p.parts}]
     for p in toml:
-        findings += config_findings(str(p), p.read_text(errors="replace"))
+        findings += config_findings(str(p), p.read_text(errors="replace"), cfg.min_password_length)
     if toml:
         ran.append("config.toml")
     if cfg.supabase_advisors_file:
