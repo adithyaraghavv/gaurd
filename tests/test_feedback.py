@@ -570,24 +570,24 @@ class GrantTests(unittest.TestCase):
 class StorageTests(unittest.TestCase):
     def test_public_bucket(self):
         f = db_access.storage_findings(stmts(
-            "insert into storage.buckets (id, name, public, file_size_limit) values ('pics', 'pics', true, 5000000);"))
+            "insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types) values ('pics', 'pics', true, 5000000, array['image/png']);"))
         self.assertEqual(titles(f), ["Storage bucket 'pics' is public"])
 
     def test_private_bucket_is_clean(self):
         self.assertEqual(db_access.storage_findings(stmts(
-            "insert into storage.buckets (id, name, public, file_size_limit) values ('pics', 'pics', false, 5000000) "
+            "insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types) values ('pics', 'pics', false, 5000000, array['image/png']) "
             "on conflict (id) do nothing;")), [])
 
     def test_bucket_without_a_size_limit(self):
         f = db_access.storage_findings(stmts(
-            "insert into storage.buckets (id, name, public) values ('pics', 'pics', false);"))
+            "insert into storage.buckets (id, name, public, allowed_mime_types) values ('pics', 'pics', false, array['image/png']);"))
         self.assertEqual((titles(f), sev(f)), (["Storage bucket 'pics' has no file size limit"], ["low"]))
         null = db_access.storage_findings(stmts(
-            "insert into storage.buckets (id, name, public, file_size_limit) values ('pics', 'pics', false, null);"))
+            "insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types) values ('pics', 'pics', false, null, array['image/png']);"))
         self.assertEqual(len(null), 1)
 
     def test_public_bucket_without_a_limit_gets_both_findings(self):
-        f = db_access.storage_findings(stmts("insert into storage.buckets (id, name, public) values ('p', 'p', true);"))
+        f = db_access.storage_findings(stmts("insert into storage.buckets (id, name, public, allowed_mime_types) values ('p', 'p', true, array['image/png']);"))
         self.assertEqual(sorted(sev(f)), ["low", "medium"])
 
     def test_bucket_made_public_later(self):

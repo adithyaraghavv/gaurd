@@ -13,12 +13,20 @@ MAX_BYTES = 1_000_000
 CHANGED: set[Path] | None = None
 
 
+def only_changed(findings: list) -> list:
+    """Keep findings whose file changed (all of them when no --diff-since restriction is active). A finding's target
+    is `path` or `path:line`."""
+    if CHANGED is None:
+        return findings
+    return [f for f in findings if is_changed(str(f.target).rsplit(":", 1)[0] if ":" in str(f.target) else f.target)]
+
+
 def is_changed(path) -> bool:
     """True when no diff restriction is active, or the file is in the changed set."""
     return CHANGED is None or Path(path).resolve() in CHANGED
 
 
-def walk(root: str, suffixes: tuple[str, ...], all_files: bool = False) -> Iterator[Path]:
+def walk(root: str, suffixes: tuple[str, ...], all_files: bool = False, max_bytes: int = MAX_BYTES) -> Iterator[Path]:
     """Source files under root. With a diff restriction active only changed files come back, unless
     `all_files` is set (cross-file checks need the whole picture for context and filter their findings)."""
     for dirpath, dirnames, filenames in os.walk(root):
@@ -29,7 +37,7 @@ def walk(root: str, suffixes: tuple[str, ...], all_files: bool = False) -> Itera
                 if not all_files and not is_changed(p):
                     continue
                 try:
-                    if p.stat().st_size <= MAX_BYTES:
+                    if p.stat().st_size <= max_bytes:
                         yield p
                 except OSError:
                     continue

@@ -107,3 +107,66 @@ def split_top_level(text: str, sep: str = ",") -> list[str]:
     if cur or parts:
         parts.append("".join(cur).strip())
     return [p for p in parts if p]
+
+
+_NAME = r'(?:"[^"]+"|\w+)(?:\s*\.\s*(?:"[^"]+"|\w+))?'
+CREATE_TABLE = re.compile(rf"create\s+(?:unlogged\s+|temp(?:orary)?\s+)?table\s+(?:if\s+not\s+exists\s+)?({_NAME})\s*\(", re.I)
+REFERENCES = re.compile(rf"\breferences\s+({_NAME})\s*(?:\(([^)]*)\))?", re.I)
+CONSTRAINT_WORDS = ("constraint", "primary key", "foreign key", "unique", "check", "exclude", "like")
+
+
+def parse_create_table(stmt: str) -> dict | None:
+    """One CREATE TABLE as {name, schema, columns: [{name, type, unique, primary, references}], primary_key,
+    uniques, foreign_keys: [{columns, ref_table, ref_columns}]}. Enough structure for schema checks; not a full parser."""
+    m = CREATE_TABLE.match(stmt.strip())
+    if not m:
+        return None
+    full = ident(m.group(1))
+    schema, _, name = full.rpartition(".")
+    start = stmt.index("(", m.end() - 1)
+    depth, i, end = 0, start, len(stmt)
+    for i in range(start, len(stmt)):
+        ch = stmt[i]
+        depth += ch == "("
+        depth -= ch == ")"
+        if depth == 0:
+            end = i
+            break
+    out = {"name": name, "schema": schema or "public", "columns": [], "primary_key": [], "uniques": [],
+           "foreign_keys": []}
+    for part in split_top_level(stmt[start + 1:end]):
+        low = part.lower().lstrip()
+        if low.startswith(CONSTRAINT_WORDS):
+            body = re.sub(r"^constraint\s+\S+\s+", "", low)
+            cols = lambda text: [ident(c) for c in split_top_level(text)]  # noqa: E731
+            if body.startswith("primary key"):
+                out["primary_key"] = cols(re.search(r"\(([^)]*)\)", body).group(1))
+            elif body.startswith("unique"):
+                m2 = re.search(r"\(([^)]*)\)", body)
+                if m2:
+                    out["uniques"].append(cols(m2.group(1)))
+            elif body.startswith("foreign key"):
+                m2 = re.search(r"foreign\s+key\s*\(([^)]*)\)\s*references\s+(" + _NAME + r")\s*(?:\(([^)]*)\))?", part, re.I)
+                if m2:
+                    out["foreign_keys"].append({"columns": cols(m2.group(1)), "ref_table": ident(m2.group(2)),
+                                                "ref_columns": cols(m2.group(3) or "")})
+            continue
+        cm = re.match(rf"({_NAME}|\w+)\s+(.*)$", part.strip(), re.S)
+        if not cm:
+            continue
+        col, rest = ident(cm.group(1)), cm.group(2)
+        tm = re.match(r"([A-Za-z_][\w ]*?(?:\s*\([^)]*\))?(?:\s*\[\s*\])?)(?=\s+(?:not|null|default|primary|unique|references|check|constraint|generated|collate)\b|$)", rest, re.I)
+        typ = (tm.group(1) if tm else rest.split()[0]).strip().lower()
+        ref = REFERENCES.search(rest)
+        column = {"name": col, "type": typ, "primary": bool(re.search(r"\bprimary\s+key\b", rest, re.I)),
+                  "unique": bool(re.search(r"\bunique\b", rest, re.I)), "references": None}
+        if ref:
+            column["references"] = {"table": ident(ref.group(1)), "columns": [ident(c) for c in split_top_level(ref.group(2) or "")]}
+            out["foreign_keys"].append({"columns": [col], "ref_table": ident(ref.group(1)),
+                                        "ref_columns": [ident(c) for c in split_top_level(ref.group(2) or "")]})
+        if column["primary"] and not out["primary_key"]:
+            out["primary_key"] = [col]
+        if column["unique"]:
+            out["uniques"].append([col])
+        out["columns"].append(column)
+    return out

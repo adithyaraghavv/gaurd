@@ -214,7 +214,8 @@ def grant_findings(stmts: list[tuple[str, str]], enabled: set[str]) -> list[Find
 # `update storage.buckets set <col> = <value> [where id = 'name']`, also when it sits inside a quoted string in a DO
 # block (EXECUTE '...'), where every quote is doubled.
 BUCKET_UPDATE = re.compile(
-    r"update\s+storage\.buckets\s+set\s+(file_size_limit|public)\s*=\s*([^\s,;']+)"
+    r"update\s+storage\.buckets\s+set\s+(file_size_limit|public|allowed_mime_types)\s*=\s*"
+    r"(array\s*\[[^\]]*\]|'{1,2}\{[^}]*\}'{1,2}|[^\s,;']+)"
     r"(?:[^;]{0,200}?\bwhere\s+id\s*=\s*'{1,2}([^']+)'{1,2})?", re.I)
 
 
@@ -223,7 +224,7 @@ def later_bucket_settings(stmts: list[tuple[str, str]]) -> dict[str, set[str]]:
     public) in an early migration is often fixed in a later one, so the early insert alone proves nothing.
     Returns {"limited": ids with a size limit set, "private": ids made private}; "*" means every bucket (no WHERE).
     File order is not simulated: any such update counts."""
-    out: dict[str, set[str]] = {"limited": set(), "private": set()}
+    out: dict[str, set[str]] = {"limited": set(), "private": set(), "typed": set()}
     for _, st in stmts:
         for m in BUCKET_UPDATE.finditer(st):
             col, val, bid = m.group(1).lower(), m.group(2).lower(), (m.group(3) or "*")
@@ -231,11 +232,13 @@ def later_bucket_settings(stmts: list[tuple[str, str]]) -> dict[str, set[str]]:
                 out["limited"].add(bid)
             elif col == "public" and val == "false":
                 out["private"].add(bid)
+            elif col == "allowed_mime_types" and val != "null":
+                out["typed"].add(bid)
     return out
 
 
 def storage_findings(stmts: list[tuple[str, str]], later: dict[str, set[str]] | None = None) -> list[Finding]:
-    later = later or {"limited": set(), "private": set()}
+    later = {"limited": set(), "private": set(), "typed": set(), **(later or {})}
     out: list[Finding] = []
     for path, st in stmts:
         p = db_rules.parse_policy(st)
@@ -256,6 +259,13 @@ def storage_findings(stmts: list[tuple[str, str]], later: dict[str, set[str]] | 
                 out.append(Finding("db_access", "low", f"Storage bucket '{bid}' has no file size limit",
                                    "Without a limit one user can upload very large files (cost and abuse).", path,
                                    fix="Set file_size_limit on the bucket (and allowed_mime_types). " + ACCEPT))
+            untyped = len(vals) == len(cols) and ("allowed_mime_types" not in cols or vals[cols.index("allowed_mime_types")].lower() == "null")
+            if untyped and not ({bid, "*"} & later["typed"]):
+                out.append(Finding("db_access", "low", f"Storage bucket '{bid}' accepts any file type",
+                                   "Without allowed_mime_types, a direct upload to storage can skip the API's image check and put "
+                                   "HTML, scripts or executables in your bucket.", path,
+                                   fix="Set allowed_mime_types on the bucket (for photos: image/jpeg, image/png, image/webp). " + ACCEPT,
+                                   tags=["owasp-a04"]))
             if ("public" in cols and len(vals) == len(cols) and vals[cols.index("public")].lower() == "true"
                     and not ({bid, "*"} & later["private"])):
                 out.append(Finding("db_access", "medium", f"Storage bucket '{bid}' is public",

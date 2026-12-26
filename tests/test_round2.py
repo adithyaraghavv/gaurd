@@ -666,7 +666,7 @@ class LiveCatalogTests(unittest.TestCase):
 class LaterBucketSettingTests(unittest.TestCase):
     """A bucket created without a limit is often fixed by a later migration. Found on a real project, where the
     later update was hidden inside a DO block as a quoted string."""
-    INSERT = "insert into storage.buckets (id, name, public) values ('photos', 'photos', false);"
+    INSERT = "insert into storage.buckets (id, name, public, allowed_mime_types) values ('photos', 'photos', false, array['image/png']);"
     DO_BLOCK = ("do $$ begin if exists (select 1 from information_schema.columns where column_name = 'file_size_limit') "
                 "then execute 'update storage.buckets set file_size_limit = 52428800 where id = ''photos'''; "
                 "end if; end $$;")
@@ -696,7 +696,7 @@ class LaterBucketSettingTests(unittest.TestCase):
         self.assertEqual(len(self.check(self.INSERT, "update storage.buckets set file_size_limit = 1000 where id = 'other';")), 1)
 
     def test_a_later_update_that_makes_a_public_bucket_private_counts(self):
-        pub = "insert into storage.buckets (id, name, public, file_size_limit) values ('p', 'p', true, 100);"
+        pub = "insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types) values ('p', 'p', true, 100, array['image/png']);"
         self.assertEqual(self.check(pub), ["Storage bucket 'p' is public"])
         self.assertEqual(self.check(pub, "update storage.buckets set public = false where id = 'p';"), [])
         self.assertEqual(self.check(pub, "update storage.buckets set public = true where id = 'p';"),
@@ -714,6 +714,35 @@ class LaterBucketSettingTests(unittest.TestCase):
             (m / "0021.sql").unlink()
             found = [x.title for x in db_access.run(Config(source_dir=d), None) if "size limit" in x.title]
             self.assertEqual(found, ["Storage bucket 'photos' has no file size limit"])
+
+
+class BucketFileTypeTests(unittest.TestCase):
+    def check(self, *sql):
+        from guard.checks import db_access
+        from guard.sqlscan import split_statements
+        stmts = [("m.sql", s) for text in sql for s in split_statements(text)]
+        return titles(db_access.storage_findings(stmts, db_access.later_bucket_settings(stmts)))
+
+    BARE = "insert into storage.buckets (id, name, public, file_size_limit) values ('p', 'p', false, 100);"
+
+    def test_a_bucket_that_accepts_any_file_type_is_reported(self):
+        self.assertEqual(self.check(self.BARE), ["Storage bucket 'p' accepts any file type"])
+
+    def test_a_null_list_is_the_same_as_none(self):
+        sql = "insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types) values ('p', 'p', false, 100, null);"
+        self.assertEqual(self.check(sql), ["Storage bucket 'p' accepts any file type"])
+
+    def test_a_later_update_that_sets_the_types_counts_in_every_spelling(self):
+        do_block = ("do $$ begin execute 'update storage.buckets set allowed_mime_types = array[''image/png''] "
+                    "where id = ''p'''; end $$;")
+        for upd in ("update storage.buckets set allowed_mime_types = array['image/png'] where id = 'p';",
+                    "update storage.buckets set allowed_mime_types = '{image/png,image/jpeg}' where id = 'p';",
+                    do_block):
+            self.assertEqual(self.check(self.BARE, upd), [], upd)
+
+    def test_types_for_a_different_bucket_do_not_count(self):
+        upd = "update storage.buckets set allowed_mime_types = array['image/png'] where id = 'other';"
+        self.assertEqual(self.check(self.BARE, upd), ["Storage bucket 'p' accepts any file type"])
 
 
 class GrantMergeTests(unittest.TestCase):
@@ -1115,13 +1144,14 @@ class TenantRoutesTests(unittest.TestCase):
 class ReadinessTests(unittest.TestCase):
     def test_everything_starts_open_and_not_ready(self):
         its = readiness.items({})
-        self.assertEqual(len(its), 5)
         self.assertFalse(readiness.is_ready(its))
         self.assertIn("NOT READY", readiness.status_line(its))
-        self.assertEqual({i.id for i in its}, {"independent_review", "error_alerts", "backups_restore", "incident_plan", "breach_contacts"})
+        launch = {"independent_review", "error_alerts", "backups_restore", "incident_plan", "breach_contacts"}
+        self.assertTrue(launch <= {i.id for i in its if i.required})  # the original five stay required
+        self.assertTrue(all(not i.signed_off for i in its))
 
     def test_the_required_topics_are_all_present(self):
-        titles_ = {k: t.lower() for k, (t, _) in readiness.ITEMS.items()}
+        titles_ = {k: v[0].lower() for k, v in readiness.ITEMS.items()}
         self.assertIn("independent human review", titles_["independent_review"])
         self.assertIn("penetration test", titles_["independent_review"])
         self.assertIn("alerts", titles_["error_alerts"])
@@ -1135,8 +1165,9 @@ class ReadinessTests(unittest.TestCase):
 
     def test_partial_signoff_stays_not_ready(self):
         its = readiness.items(self.sign(backups_restore={}))
+        n = len(readiness.required(its))
         self.assertFalse(readiness.is_ready(its))
-        self.assertIn("4 of 5", readiness.status_line(its))
+        self.assertIn(f"{n - 1} of {n} required", readiness.status_line(its))
 
     def test_all_signed_is_ready_but_says_guard_cannot_verify(self):
         its = readiness.items(self.sign(**{k: {} for k in readiness.ITEMS}))
@@ -1176,8 +1207,9 @@ class ReadinessTests(unittest.TestCase):
         for name in ("report.md", "summary.md"):
             text = files[name]
             self.assertIn("Launch readiness: manual items", text, name)
-            self.assertIn("NOT READY TO LAUNCH. 5 of 5", text, name)
-            self.assertEqual(text.count("- [ ] **"), 5, name)
+            n = len(readiness.required(readiness.items({})))
+            self.assertIn(f"NOT READY TO LAUNCH. {n} of {n} required", text, name)
+            self.assertEqual(text.count("- [ ] **"), len(readiness.ITEMS), name)  # every item shown, none ticked
             self.assertNotIn("[x]", text, name)
         self.assertTrue(files["report.md"].rstrip().endswith("")) and self.assertLess(
             files["report.md"].index("## Launch readiness"), len(files["report.md"]))
@@ -1187,7 +1219,8 @@ class ReadinessTests(unittest.TestCase):
     def test_owner_signoffs_show_in_the_report_and_change_the_count(self):
         cfg = {**DEFAULT_CONFIG, "launch_signoffs": {"backups_restore": {"by": "adi", "date": "2026-11-12", "note": "restored to scratch"}}}
         _, _, _, files = run_cli(["scan", "--no-live", "--only", "db_rules"], cfg=cfg)
-        self.assertIn("4 of 5", files["summary.md"])
+        n = len(readiness.required(readiness.items({})))
+        self.assertIn(f"{n - 1} of {n} required", files["summary.md"])
         self.assertIn("signed off by adi on 2026-11-12; not verified by guard", files["summary.md"])
 
     def test_fix_tasks_forbid_the_agent_from_signing_off(self):
