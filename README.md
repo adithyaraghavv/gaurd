@@ -196,6 +196,35 @@ For any app where users own data (workspaces, shops, teams, accounts), create tw
 
 ---
 
+## Round 3: the launch-checklist checks
+
+`guard doctor --catalog` lists every item from the launch checklists (data separation, injection, sign-in, money, speed, secrets,
+legal, accessibility, reliability) and how guard covers it: **static** (reads your files, no setup), **live** (calls your staging
+site), **tool** (semgrep, gitleaks, trivy, pip-audit, npm audit, the `gh` CLI, read-only) or **manual** (a launch-readiness item
+for a human). Nothing is silently dropped.
+
+| Check | Kind | What it finds |
+|---|---|---|
+| `db_schema` | static | unindexed foreign keys, tables without RLS/policy, anon privileges, case-sensitive unique emails, personal data in clear |
+| `money` | static | money routes with no double-tap protection, `lpad` receipt numbers that truncate, float money, edited/deleted money rows |
+| `api_routes` | static | `coach_id`/`role` accepted from the client, unpaged or capped lists, unsigned webhooks, upload limits, local-disk state, N+1 |
+| `code_injection` | static | SQL built by formatting (traced to its source), command/eval/template injection, pickle/yaml, XXE, ReDoS, prototype pollution |
+| `crypto_hygiene` | static | weak password hashes, `random` for tokens, `==` on secrets, JWT mistakes, ECB/CBC, nOAuth, SAML flags, 2FA reuse, TLS off |
+| `web_safety` | static | XSS sinks, tokens in localStorage, cookie flags, CSV formulas, WebSocket origin, GraphQL limits, X-Forwarded-For, timeouts, captcha |
+| `legal_a11y` | static | privacy/terms/refund/cookie pages, trackers without consent, SDK list, data deletion, unsubscribe, alt text, dark patterns |
+| `repo_hygiene` | static + `gh` | secrets in git history (masked), key inventory, Dependabot, tests/CI, monitoring, GitHub branch protection and secret scanning |
+| `import_rules` | static | "this folder must never import that module" (config `import_rules`) |
+| `duplicate_submit` | live, **writes** | the same money request fired N times at once |
+| `route_sweep` | live | every route as anonymous and as every role (`route_roles`, `public_routes`) |
+| `performance` | live | p95 latency, slow lists, hidden caps (exactly 50/100/500/1000 rows), no compression |
+| `bundle_secrets` | live | keys inside shipped JavaScript, including a Supabase `service_role` token |
+| `host_headers`, `https_redirect`, `response_leaks`, `webhooks` | live | forged Host reflected, no http-to-https redirect, `password_hash`/stack traces in JSON, unsigned webhooks accepted |
+
+Rules that never change: guard **reports before fixing**, never applies a migration (it only writes the file), never commits or pushes
+during a scan unless you ask, never asks for or prints a secret, and never adds `--allow-partial`, `accepted_risks` or `launch_signoffs`
+itself. Static checks are heuristics: an unrecognised mitigation is a false positive you can record under `accepted_risks`.
+What is stubbed vs real: all checks are real code with tests; live checks were tested against fake HTTP, not a running app.
+
 ## Configuration reference
 
 `guard init` writes a starter file. All keys are optional except where your checks need them.
@@ -431,7 +460,7 @@ Register it in `guard/checks/__init__.py` by adding it to `ALL_CHECKS`. If it wo
 - The `ai` check is partly heuristic (pattern matching over source), so expect some false positives and misses. `db_rules` reads only `.sql` files, not policies created in a dashboard.
 
 **Verification status:**
-- 67 unit tests pass.
+- 567 unit tests pass (1 needs a real Postgres and is skipped).
 - The fix loop, give-up limit and summary were simulated end to end through `guard gate`.
 - The live checks were tested against a deliberately vulnerable local server.
 - Not yet verified: the Stop hook inside a live Claude Code session, and the semgrep / gitleaks / trivy wrappers against the real tools (they are tested on sample output only).

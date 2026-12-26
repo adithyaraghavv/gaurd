@@ -40,13 +40,23 @@ Then repeat until clean:
    Never target production. Exit codes: 0 fine, 1 blocking issues, 2 config error, 3 refused (nothing
    was sent), 4 PARTIAL (a required scanner did not run). The first line says PARTIAL when much of
    the scan did not run: that is not a pass. Never add `--allow-partial` yourself.
-2. Read `guard_out/fix_tasks.md`.
+2. Read `guard_out/fix_tasks.md`. On the FIRST round, before changing anything, tell me in a few plain lines what the scan
+   found (how many, how serious, which areas): report first, then fix.
 3. If there are no blocking issues, stop the loop.
 4. Otherwise fix every blocking issue at its root cause. Do not edit guard,
    its config or scope, and do not add ignore comments to hide findings. If a finding is a false
    positive or a deliberate choice, tell me and propose an `accepted_risks` entry; I add it myself.
    Never add `launch_signoffs` entries either: those are my statements about things guard cannot check.
 5. Go back to step 1 so the fixes are tested again.
+
+Boundaries that hold in every round:
+- Database fixes: write the migration FILE and show it to me; never apply a migration to any database yourself.
+- Never commit, push, merge or open a pull request as part of a scan unless I ask.
+- Never ask me for a secret, and never print one (reports show only the first characters of a key). If a finding says a
+  key leaked, tell me to rotate it; do not paste it anywhere.
+- Money, permissions and tenant checks: fix them in the server code and add a test that would have caught it.
+- Findings for things guard cannot judge (privacy policy wording, colour contrast, whether a claim is true) are prompts for
+  me: list them; do not invent text for them.
 
 Stop early if a round fixes nothing (no progress) or after 5 rounds.
 
@@ -94,6 +104,11 @@ RULES_MD = f"""{RULES_START}
 - Never run live checks against production. Staging with dummy data only.
 - A scan that did not run everything is PARTIAL, not clean. Never add `--allow-partial`,
   `accepted_risks` or `launch_signoffs` entries yourself; propose them to the user.
+- Report what a scan found before you fix it. Never apply a database migration, commit or push as part
+  of a scan unless the user asks. Never ask for or repeat a secret.
+- Money routes must be safe against a double tap (idempotency key or a lock), receipt numbers must not
+  be zero-padded to a fixed width without room to grow, and every list route must page and filter in the
+  query before the limit.
 {RULES_END}
 """
 

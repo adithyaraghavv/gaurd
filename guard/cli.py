@@ -175,6 +175,7 @@ def main(argv: list[str] | None = None) -> int:
     d = sub.add_parser("doctor", help="show what is installed, configured and missing")
     d.add_argument("-c", "--config", default="guard.config.json")
     d.add_argument("--explain", metavar="CHECK", help="say what a check does and what it needs")
+    d.add_argument("--catalog", action="store_true", help="list every checklist item and how guard covers it (automatic or manual)")
     d.add_argument("--install", nargs="*", metavar="TOOL",
                    help="install scanners from versions YOU pinned in scanners.lock (all of them if none are named)")
     d.add_argument("--lock", default="scanners.lock", help="the lock file for --install (default: scanners.lock)")
@@ -416,6 +417,15 @@ def cmd_doctor(args) -> int:
     """What is installed, what is configured, and what is missing. Changes nothing and sends nothing."""
     import shutil
 
+    if args.catalog:
+        from . import catalog
+        area = ""
+        for a, item, checks, manual, how in catalog.CATALOG:
+            if a != area:
+                area = a
+                print(f"\n{a}")
+            print(f"  - {item}\n      how: {how}" + (f"; checks: {', '.join(checks)}" if checks else "") + (f"; manual items: {', '.join(manual)}" if manual else ""))
+        return 0
     if args.explain:
         print(explain.explain(args.explain))
         return 0
